@@ -5,7 +5,7 @@ A two-module FastAPI app with a small web interface. A single Gemini API key pow
 ## Project modules
 
 1. **Query & API** — `app/main.py` validates requests, understands audience and location with Gemini, exposes the endpoint, and serves the web UI.
-2. **Grounded discovery** — `app/discovery.py` asks Gemini to search public web results, then allows only supported platform profile URLs that appear in Gemini's Google Search grounding citations. Repeated display names are combined conservatively.
+2. **Grounded discovery** — `app/discovery.py` asks Gemini to search public web results, follows only the cited public source pages, and extracts social profile URLs that are actual links on those pages. It associates names and locations from nearby page text, then consolidates repeated people conservatively. Model-invented links are never returned.
 
 The response schemas live in `app/schemas.py`; the simple browser UI is `app/static/index.html`.
 
@@ -68,10 +68,10 @@ The response follows this shape (the people and links below are intentionally em
 ## Data handling and limitations
 
 - Google Search grounding is the discovery source. Google search-result URLs are not returned as prospect profiles.
-- Supported profile platforms: LinkedIn, X, YouTube, Instagram, Facebook, and Threads. Results are limited to individual or business pages that Gemini provides and whose URLs are in the response's grounding citations.
+- Supported profile platforms: LinkedIn, X, YouTube, Instagram, Facebook, and Threads. A result must be an actual profile link found on a page cited by Gemini's Google Search grounding response.
 - WhatsApp directories and platform-specific profile APIs are not implemented. Emails and phone numbers are omitted rather than inferred. This avoids fabricated or misattributed personal contact details.
 - A cited URL supports public indexing, not identity verification or confirmed relevance. The location field is only included when Gemini returns it from source evidence. Review results before outreach.
-- Query understanding and grounded discovery use separate Gemini calls. Search grounding can trigger multiple Google searches and is subject to Google's model availability, rate limits, billing, and quotas.
+- Query understanding and grounded discovery use two Gemini calls per request. Google Search grounding may trigger multiple searches and is subject to model availability, account limits, billing, and quotas. Check [Gemini API rate limits](https://ai.google.dev/gemini-api/docs/rate-limits) if the API returns HTTP 429.
 
 ## Model and cost recommendation
 

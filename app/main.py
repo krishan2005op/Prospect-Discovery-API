@@ -71,6 +71,19 @@ async def understand_query(query: str, api_key: str, model: str) -> dict:
         return _fallback_intent(query)
 
 
+def _quota_warning(response: httpx.Response) -> str:
+    try:
+        error = response.json().get("error", {})
+    except (ValueError, AttributeError):
+        error = {}
+    details = error.get("details", []) if isinstance(error, dict) else []
+    detail_text = " ".join(str(item) for item in details).casefold()
+    message = str(error.get("message", "")).casefold() if isinstance(error, dict) else ""
+    if "free tier" in message + detail_text and ("per day" in message + detail_text or "requests" in message + detail_text):
+        return "Gemini's daily free-tier request limit has been reached. Try again after it resets, or check your project's rate limits: https://ai.google.dev/gemini-api/docs/rate-limits."
+    return "Gemini Search grounding quota is exhausted or unavailable for this project. Check AI Studio rate limits and plan access: https://ai.google.dev/gemini-api/docs/pricing."
+
+
 @app.get("/", include_in_schema=False)
 async def home():
     return FileResponse(UI)
@@ -106,7 +119,7 @@ async def prospect_discovery(body: DiscoveryRequest):
         if exc.response.status_code in (401, 403):
             warning = "Gemini rejected the API key or the project lacks access to this model. Check GEMINI_API_KEY and GEMINI_MODEL."
         elif exc.response.status_code == 429:
-            warning = "Google Search grounding quota is exhausted or unavailable for this Gemini project. Check AI Studio rate limits and plan access; see https://ai.google.dev/gemini-api/docs/pricing."
+            warning = _quota_warning(exc.response)
         else:
             warning = "Gemini Search grounding returned an error. Check the model's Google Search grounding availability."
         return DiscoveryResponse(success=False, query=query, total_prospects=0, prospects=[], interpreted_query=intent, warnings=[warning])
