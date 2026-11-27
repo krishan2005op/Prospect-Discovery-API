@@ -1,4 +1,4 @@
-"""Module 1: request validation, Gemini query understanding, routes, and UI."""
+"""Module 1: request validation, API routes, and UI."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from app.discovery import discover_prospects
 from app.schemas import DiscoveryRequest, DiscoveryResponse
 
 load_dotenv()
-app = FastAPI(title="Prospect Discovery", version="1.1.0", description="Public-profile discovery powered by Gemini and Google Search grounding.")
+app = FastAPI(title="Prospect Discovery", version="1.2.0", description="Public-profile discovery powered by Groq browser search.")
 UI = Path(__file__).parent / "static" / "index.html"
 DISCOVERY_CACHE_TTL = 15 * 60
 _discovery_cache: dict[str, tuple[float, dict]] = {}
@@ -29,14 +29,26 @@ def _fallback_intent(query: str) -> dict:
     city = location_text or None
     country = state = None
     if location_text:
-        pieces = re.split(r"\s+in\s+", location_text, maxsplit=1, flags=re.I)
-        city = pieces[0].strip() or None
-        country = pieces[1].strip() if len(pieces) > 1 else None
         aliases = {"usa": "United States", "us": "United States", "uk": "United Kingdom",
                    "uae": "United Arab Emirates", "india": "India", "united states": "United States",
                    "united kingdom": "United Kingdom", "united arab emirates": "United Arab Emirates"}
-        if country:
-            country = aliases.get(country.casefold(), country)
+        pieces = [piece.strip() for piece in location_text.split(",") if piece.strip()]
+        if len(pieces) > 1:
+            country = aliases.get(pieces[-1].casefold())
+            if country:
+                city = pieces[0]
+                state = ", ".join(pieces[1:-1]) or None
+            else:
+                city = pieces[0]
+                state = ", ".join(pieces[1:]) or None
+        else:
+            pieces = re.split(r"\s+in\s+", location_text, maxsplit=1, flags=re.I)
+            city = pieces[0].strip() or None
+            country = pieces[1].strip() if len(pieces) > 1 else None
+            if country:
+                country = aliases.get(country.casefold(), country)
+            elif city and city.casefold() in aliases:
+                country, city = aliases[city.casefold()], None
         if city and not country:
             for suffix in sorted(aliases, key=len, reverse=True):
                 if city.casefold().endswith(" " + suffix):
@@ -54,17 +66,48 @@ def _fallback_intent(query: str) -> dict:
             "target_type": "business" if re.search(r"owner|agency|company|business", audience, re.I) else "individual"}
 
 
+def _merge_intent(fallback: dict, model_intent: dict | None) -> dict:
+    """Keep query wording and parsed locations authoritative; use model only to fill gaps."""
+    if not isinstance(model_intent, dict):
+        return fallback
+    result = dict(model_intent)
+    for field in ("audience", "interest", "target_type"):
+        result[field] = fallback.get(field) or model_intent.get(field)
+    fallback_location = fallback.get("location", {})
+    model_location = model_intent.get("location", {})
+    if not isinstance(model_location, dict):
+        model_location = {}
+    result["location"] = {
+        field: fallback_location.get(field) or model_location.get(field)
+        for field in ("city", "state", "country")
+    }
+    return result
+
+
 def _quota_warning(response: httpx.Response) -> str:
+    if response.status_code == 429:
+        return "Groq's request or token limit has been reached. Check your Groq account limits and billing, then try again later."
+    return "Groq browser search is currently unavailable. Check your Groq account limits and service status."
+
+
+def _provider_error_detail(response: httpx.Response) -> str:
+    """Return a short provider message, removing the configured key if echoed."""
     try:
-        error = response.json().get("error", {})
-    except (ValueError, AttributeError):
-        error = {}
-    details = error.get("details", []) if isinstance(error, dict) else []
-    detail_text = " ".join(str(item) for item in details).casefold()
-    message = str(error.get("message", "")).casefold() if isinstance(error, dict) else ""
-    if "free tier" in message + detail_text and ("per day" in message + detail_text or "requests" in message + detail_text):
-        return "Gemini's daily free-tier request limit has been reached. Try again after it resets, or check your project's rate limits: https://ai.google.dev/gemini-api/docs/rate-limits."
-    return "Gemini Search grounding quota is exhausted or unavailable for this project. Check AI Studio rate limits and plan access: https://ai.google.dev/gemini-api/docs/pricing."
+        payload = response.json()
+    except ValueError:
+        return ""
+    error = payload.get("error", {}) if isinstance(payload, dict) else {}
+    if isinstance(error, dict):
+        message = error.get("message", "")
+    elif isinstance(error, str):
+        message = error
+    else:
+        message = ""
+    message = re.sub(r"\s+", " ", str(message)).strip()
+    api_key = os.getenv("GROQ_API_KEY", "")
+    if api_key:
+        message = message.replace(api_key, "[redacted]")
+    return message[:240]
 
 
 @app.get("/", include_in_schema=False)
@@ -79,7 +122,7 @@ async def favicon():
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "gemini_configured": bool(os.getenv("GEMINI_API_KEY"))}
+    return {"status": "ok", "groq_configured": bool(os.getenv("GROQ_API_KEY"))}
 
 
 @app.post("/prospect-discovery", response_model=DiscoveryResponse)
@@ -87,11 +130,11 @@ async def prospect_discovery(body: DiscoveryRequest):
     query = body.query.strip()
     if len(query) < 3:
         raise HTTPException(status_code=422, detail="Enter a search query of at least 3 characters.")
-    api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+    api_key = os.getenv("GROQ_API_KEY")
     if not api_key:
         return DiscoveryResponse(success=False, query=query, total_prospects=0, prospects=[],
-            warnings=["Gemini is not configured. Add GEMINI_API_KEY to the local .env file."])
-    model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite")
+            warnings=["Groq is not configured. Add GROQ_API_KEY to the local .env file."])
+    model = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
     cache_key = query.casefold()
     now = time.monotonic()
     cached = _discovery_cache.get(cache_key)
@@ -100,24 +143,27 @@ async def prospect_discovery(body: DiscoveryRequest):
     intent = _fallback_intent(query)
     try:
         prospects, sources, model_intent = await discover_prospects(query, intent, api_key, model)
-        if model_intent:
-            intent = model_intent
+        intent = _merge_intent(intent, model_intent)
         result = DiscoveryResponse(success=True, query=query, total_prospects=len(prospects), prospects=prospects,
             interpreted_query=intent, sources=sources,
-            warnings=[] if prospects else ["No publicly indexed profiles matched this search. Try adding a city or narrowing the audience, for example: SaaS founders in Bengaluru, India."])
-        _discovery_cache[cache_key] = (time.monotonic(), result.model_dump())
+            warnings=[] if prospects else ["Search completed, but no usable public profile citations were found. Try a broader audience or remove the city to widen the search."])
+        # Cache successful discoveries, but let empty searches retry on the next submit.
+        if prospects:
+            _discovery_cache[cache_key] = (time.monotonic(), result.model_dump())
         if len(_discovery_cache) > 128:
             oldest = min(_discovery_cache, key=lambda key: _discovery_cache[key][0])
             _discovery_cache.pop(oldest, None)
         return result
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code in (401, 403):
-            warning = "Gemini rejected the API key or the project lacks access to this model. Check GEMINI_API_KEY and GEMINI_MODEL."
+            warning = "Groq rejected the API key or model. Check GROQ_API_KEY and GROQ_MODEL in .env."
         elif exc.response.status_code == 429:
             warning = _quota_warning(exc.response)
         else:
-            warning = "Gemini Search grounding returned an error. Check the model's Google Search grounding availability."
+            detail = _provider_error_detail(exc.response)
+            warning = f"Groq rejected the search request (HTTP {exc.response.status_code}): {detail}" if detail else \
+                f"Groq rejected the search request (HTTP {exc.response.status_code}). Check GROQ_MODEL and browser-search access."
         return DiscoveryResponse(success=False, query=query, total_prospects=0, prospects=[], interpreted_query=intent, warnings=[warning])
     except (httpx.TimeoutException, httpx.RequestError):
         return DiscoveryResponse(success=False, query=query, total_prospects=0, prospects=[], interpreted_query=intent,
-            warnings=["Gemini is temporarily unavailable; please try again."])
+            warnings=["Groq is temporarily unavailable; please try again."])

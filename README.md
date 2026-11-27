@@ -1,21 +1,21 @@
-# Gemini Prospect Discovery
+# Groq Prospect Discovery
 
-A two-module FastAPI app with a small web interface. A single Gemini API key powers both natural-language query understanding and public web discovery using Google Search grounding.
+A two-module FastAPI app with a small web interface. A single Groq API key powers query interpretation and public web discovery using Groq's built-in browser search.
 
 ## Project modules
 
-1. **Query & API** — `app/main.py` validates requests, understands audience and location with Gemini, exposes the endpoint, and serves the web UI.
-2. **Grounded discovery** — `app/discovery.py` asks Gemini to search public web results, follows only the cited public source pages, and extracts social profile URLs that are actual links on those pages. It associates names and locations from nearby page text, then consolidates repeated people conservatively. Model-invented links are never returned.
+1. **Query & API** — `app/main.py` validates requests, interprets audience and location, exposes the endpoint, and serves the web UI.
+2. **Web discovery** — `app/discovery.py` asks Groq browser search for multiple public source pages, fetches those pages, and extracts social profile URLs that are actual links on those pages. It associates names and locations from nearby page text, then consolidates repeated people conservatively. Founder searches exclude LinkedIn company pages. Model-invented profile links are never returned.
 
 The response schemas live in `app/schemas.py`; the simple browser UI is `app/static/index.html`.
 
 ## Configure and run
 
-The project uses one local environment file named `.env`. Put your Google AI Studio key in `GEMINI_API_KEY` in that file. Keep the key private; `.env` is excluded from Git.
+The project uses one local environment file named `.env`. Put your Groq key in `GROQ_API_KEY` in that file. Keep the key private; `.env` is excluded from Git.
 
 ```dotenv
-GEMINI_API_KEY=your_gemini_api_key
-GEMINI_MODEL=gemini-2.5-flash-lite
+GROQ_API_KEY=your_groq_api_key
+GROQ_MODEL=openai/gpt-oss-20b
 ```
 
 Create the environment and install packages:
@@ -36,7 +36,7 @@ Keep that terminal open while using the app. Pressing `Ctrl+C` or closing the te
 
 Open `http://localhost:4000`. Interactive API documentation is at `http://localhost:4000/docs`; health status is at `/health`.
 
-Google Search grounding and model availability depend on the Gemini API project and its current plan/region. Use an available Gemini model that supports Search grounding by setting `GEMINI_MODEL` in `.env`.
+The built-in browser search tool requires a supported Groq model. This project defaults to `openai/gpt-oss-20b`; `openai/gpt-oss-120b` is another supported choice. Set `GROQ_MODEL` in `.env` if you want to change it. Groq account limits and browser-search availability apply.
 
 ## API
 
@@ -56,7 +56,6 @@ The response follows this shape (the people and links below are intentionally em
   "prospects": [],
   "interpreted_query": {
     "audience": "Startup founders",
-    "interest": "Startup",
     "location": {"city": "London", "state": null, "country": "United Kingdom"},
     "target_type": "individual"
   },
@@ -67,16 +66,16 @@ The response follows this shape (the people and links below are intentionally em
 
 ## Data handling and limitations
 
-- Google Search grounding is the discovery source. Google search-result URLs are not returned as prospect profiles.
-- Supported profile platforms: LinkedIn, X, YouTube, Instagram, Facebook, and Threads. A result must be an actual profile link found on a page cited by Gemini's Google Search grounding response.
+- Groq browser search is the discovery source. Search-result URLs are not returned as prospect profiles.
+- Supported profile platforms: LinkedIn, X, YouTube, Instagram, Facebook, and Threads. A result must be an actual profile link found on a page returned by browser search.
 - WhatsApp directories and platform-specific profile APIs are not implemented. Emails and phone numbers are omitted rather than inferred. This avoids fabricated or misattributed personal contact details.
-- A cited URL supports public indexing, not identity verification or confirmed relevance. The location field is only included when Gemini returns it from source evidence. Review results before outreach.
-- Each new search uses one Gemini request for both intent understanding and Google Search grounding. Repeated identical queries are cached in the running server for 15 minutes. Grounding may still trigger multiple searches and is subject to model availability, account limits, billing, and quotas. Check [Gemini API rate limits](https://ai.google.dev/gemini-api/docs/rate-limits) if the API returns HTTP 429.
+- A source page supports public indexing, not identity verification or confirmed relevance. Review results before outreach.
+- Each new search uses one Groq request for query interpretation and browser search. Repeated identical queries are cached in the running server for 15 minutes. Browser search may perform multiple search steps and is subject to model availability, account limits, billing, and quotas. Check [Groq's browser search docs](https://console.groq.com/docs/tool-use/built-in-tools/browser-search) and [rate limits](https://console.groq.com/docs/rate-limits) if the API returns HTTP 429.
 
 ## Model and cost recommendation
 
-The default is `gemini-2.5-flash-lite`. It successfully called Google Search grounding with the configured key during live validation. Google lists free Search-grounding quota for Gemini 2.5 Flash and Flash-Lite; quotas and model availability can change. Measure response time and relevance quality using the five required sample queries in your own API project; this project's live run records only the results shown in the conversation. See [Google's current API pricing and grounding quotas](https://ai.google.dev/gemini-api/docs/pricing).
+The default is `openai/gpt-oss-20b`, which Groq lists as supporting browser search. Check the [Groq models page](https://console.groq.com/docs/models) for current model support and account limits. API quotas and pricing can change.
 
 ## Security
 
-Do not commit `.env`, screenshots containing keys, or API responses that expose secrets. If a key has been shared publicly, revoke it in Google AI Studio and create a replacement.
+Do not commit `.env`, screenshots containing keys, or API responses that expose secrets. If a key has been shared publicly, revoke it in the provider console and create a replacement.

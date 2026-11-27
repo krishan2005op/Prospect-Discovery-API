@@ -1,4 +1,4 @@
-"""Module 2: grounded web discovery and source-backed profile consolidation."""
+"""Module 2: Groq browser-search discovery and source-backed profile consolidation."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ PLATFORM_DOMAINS = {
     "youtube.com": "YouTube", "instagram.com": "Instagram",
     "facebook.com": "Facebook", "threads.net": "Threads",
 }
-MAX_SOURCE_PAGES = 6
+MAX_SOURCE_PAGES = 12
 MAX_PROFILE_EVIDENCE = 40
 MAX_PAGE_BYTES = 1_500_000
 
@@ -125,6 +125,7 @@ class _PageLinks(HTMLParser):
 def _name_from_evidence(item: dict) -> str | None:
     """Recover a displayed name from the cited source row or profile slug."""
     hint = item.get("name_hint", "").strip()
+    hint = re.sub(r"\s*(?:\||[-–—])\s*(?:LinkedIn|X|YouTube|Instagram|Facebook|Threads)\s*$", "", hint, flags=re.I)
     if hint and len(hint.split()) >= 2 and len(hint) <= 100:
         return hint
     parsed = urlparse(item["profile_url"])
@@ -202,6 +203,49 @@ def _location_from_evidence(item: dict) -> str | None:
     return ", ".join(location_parts) or None
 
 
+def _citation_sources(message: dict) -> list[tuple[str, str]]:
+    """Extract source URLs from Groq browser-search results and citation metadata."""
+    sources: list[tuple[str, str]] = []
+    seen: set[str] = set()
+
+    def add(source: object) -> None:
+        if not isinstance(source, dict):
+            return
+        source_url = source.get("url") or source.get("uri") or source.get("source_url")
+        title = source.get("title") or source.get("name") or ""
+        if isinstance(source_url, str) and source_url not in seen and _public_https_url(source_url):
+            seen.add(source_url)
+            sources.append((source_url, str(title)))
+
+    # Groq exposes built-in search output as executed_tools[].search_results.results.
+    # Browser search can also return browser_results; preserve both response forms.
+    executed_tools = message.get("executed_tools", [])
+    if isinstance(executed_tools, list):
+        for tool in executed_tools:
+            if not isinstance(tool, dict):
+                continue
+            search_results = tool.get("search_results", {})
+            if isinstance(search_results, dict):
+                results = search_results.get("results", [])
+                if isinstance(results, list):
+                    for result in results:
+                        add(result)
+            browser_results = tool.get("browser_results", [])
+            if isinstance(browser_results, list):
+                for result in browser_results:
+                    add(result)
+
+    for field in ("annotations", "citations", "sources"):
+        annotations = message.get(field, [])
+        if not isinstance(annotations, list):
+            continue
+        for annotation in annotations:
+            if not isinstance(annotation, dict):
+                continue
+            add(annotation.get("url_citation") or annotation.get("citation") or annotation)
+    return sources
+
+
 async def _read_grounded_page(client: httpx.AsyncClient, source_url: str) -> tuple[str, str, str] | None:
     """Resolve a Google grounding link, then read a small public HTML page without logging in."""
     if not _public_https_url(source_url):
@@ -236,64 +280,95 @@ async def _read_grounded_page(client: httpx.AsyncClient, source_url: str) -> tup
 
 
 async def _grounded_evidence(query: str, intent: dict, api_key: str, model: str) -> tuple[list[dict], dict | None]:
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-    prompt = f"""First understand the search query and then use Google Search to find up to 5 publicly indexed social or professional profile pages for it.
+    url = "https://api.groq.com/openai/v1/chat/completions"
+    prompt = f"""Use browser search to find multiple publicly indexed people matching this query and their public social or professional profiles. Return up to 15 distinct people, searching across multiple relevant pages and directories. Prefer individual founder profiles, not company pages. Search several query variations if needed (for example, founder directories, startup portfolios, and LinkedIn people profiles).
 Request: {query}
 
-Start your answer with exactly one line in this format:
+Return exactly this plain-text structure (no markdown fences):
 QUERY_INTENT: {{"audience":"...","interest":"...","location":{{"city":null,"state":null,"country":null}},"target_type":"individual"}}
-Use null for unknown location fields and choose target_type as individual or business. Then briefly describe the search sources you found. Do not invent names or URLs. Prefer pages that explicitly identify the person/business and link to a public LinkedIn, X, YouTube, Instagram, Facebook, or Threads profile. Do not include contact information. If no source-backed profiles are found, say so."""
+SOURCE_URLS:
+https://... (one exact URL from your browser search per line; up to 12 distinct relevant pages)
+
+Use null for unknown location fields and choose target_type as individual or business. Do not invent names or URLs. Prefer pages that explicitly identify people/businesses and link to public LinkedIn, X, YouTube, Instagram, Facebook, or Threads profiles. Do not include contact information. If no qualifying search results exist, leave SOURCE_URLS empty."""
     async with httpx.AsyncClient(timeout=40) as client:
-        response = await client.post(url, headers={"x-goog-api-key": api_key}, json={
-            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-            "tools": [{"google_search": {}}],
-            "generationConfig": {"temperature": 0},
+        response = await client.post(url, headers={"Authorization": f"Bearer {api_key}"}, json={
+            "model": model,
+            "messages": [{"role": "user", "content": prompt}],
+            "tools": [{"type": "browser_search"}],
+            "tool_choice": "required",
+            "temperature": 1,
+            "max_completion_tokens": 2048,
+            "reasoning_effort": "low",
         })
         response.raise_for_status()
         data = response.json()
-        candidates = data.get("candidates", [])
-        if not candidates:
+        choices = data.get("choices", [])
+        if not choices:
             return [], None
-        answer = "".join(part.get("text", "") for part in candidates[0].get("content", {}).get("parts", []))
-        intent = None
+        message = choices[0].get("message", {})
+        answer = message.get("content", "") or ""
+        model_intent = None
+        parsed_intent = None
         match = re.search(r"QUERY_INTENT:\s*(\{[^\r\n]+\})", answer, re.I)
         if match:
             try:
                 parsed_intent = json.loads(match.group(1))
                 if isinstance(parsed_intent, dict) and isinstance(parsed_intent.get("location"), dict):
-                    intent = parsed_intent
+                    model_intent = parsed_intent
             except (json.JSONDecodeError, TypeError):
                 pass
-        chunks = candidates[0].get("groundingMetadata", {}).get("groundingChunks", [])
-        cited_sources = []
-        seen = set()
-        for chunk in chunks:
-            source = chunk.get("web", {})
-            source_url = source.get("uri", "")
+        # Groq returns structured URL annotations for web citations. The prompt's
+        # explicit URLs remain a fallback for compatible response variants.
+        cited_sources = _citation_sources(message)
+        seen = {source_url for source_url, _ in cited_sources}
+        for source_url in re.findall(r"https?://[^\s<>\"\])}]+", answer):
+            source_url = source_url.rstrip(".,;:!?'")
             if source_url and source_url not in seen and _public_https_url(source_url):
                 seen.add(source_url)
-                cited_sources.append((source_url, source.get("title", "")))
+                cited_sources.append((source_url, ""))
             if len(cited_sources) >= MAX_SOURCE_PAGES:
                 break
         if not cited_sources:
-            return [], intent
+            return [], model_intent or intent
 
         async with httpx.AsyncClient(timeout=12, follow_redirects=True, max_redirects=5,
                                      headers={"User-Agent": "Mozilla/5.0 (compatible; ProspectDiscovery/1.0)"}) as client:
             pages = await asyncio.gather(*(_read_grounded_page(client, source,)
                                            for source, _ in cited_sources))
         evidence: list[dict] = []
-        effective_intent = parsed_intent or intent
+        # Query parsing from the user's own wording is more reliable for strict
+        # location filtering than a generated summary line.
+        effective_intent = intent
         location_intent = effective_intent.get("location") if isinstance(effective_intent.get("location"), dict) else {}
         requested_city = str(location_intent.get("city") or "").strip()
         requested_country = str(location_intent.get("country") or "").strip()
+        target_type = str(effective_intent.get("target_type") or "individual").casefold()
         for (source_url, source_title), page in zip(cited_sources, pages):
+            # Social profile pages often redirect automated requests to login pages.
+            # A structured Groq citation plus its result title still gives us a
+            # source-backed public profile URL and displayed name.
+            direct_source = _canonical_profile_url(source_url)
             if not page:
+                if direct_source and source_title and not (
+                    target_type == "individual" and direct_source[1] == "LinkedIn"
+                    and "/company/" in urlparse(direct_source[0]).path.casefold()
+                ):
+                    item = {"name_hint": source_title, "platform": direct_source[1],
+                            "profile_url": direct_source[0], "source_title": source_title[:160],
+                            "row": source_title[:700], "context": source_title[:900],
+                            "_requested_city": requested_city, "_requested_country": requested_country}
+                    name = _name_from_evidence(item)
+                    if name:
+                        item["name"] = name
+                        item["location"] = None
+                        evidence.append(item)
                 continue
             final_url, html, page_title = page
-            direct = _canonical_profile_url(final_url)
-            title = page_title or source_title
+            direct = direct_source or _canonical_profile_url(final_url)
+            title = (source_title or page_title) if direct_source else (page_title or source_title)
             if direct:
+                if target_type == "individual" and direct[1] == "LinkedIn" and "/company/" in urlparse(direct[0]).path.casefold():
+                    continue
                 item = {"name_hint": title, "platform": direct[1], "profile_url": direct[0],
                         "source_title": title[:160], "row": title[:700], "context": title[:900],
                         "_requested_city": requested_city, "_requested_country": requested_country}
@@ -309,6 +384,8 @@ Use null for unknown location fields and choose target_type as individual or bus
             except Exception:
                 continue
             for item in parser.profile_evidence(final_url, title):
+                if target_type == "individual" and item["platform"] == "LinkedIn" and "/company/" in urlparse(item["profile_url"]).path.casefold():
+                    continue
                 item["_requested_city"] = requested_city
                 item["_requested_country"] = requested_country
                 row_text = item["row"].casefold()
@@ -318,9 +395,9 @@ Use null for unknown location fields and choose target_type as individual or bus
                                     "bangalore": ("bengaluru", "bangalore"),
                                     "washington dc": ("washington dc", "washington, d.c.", "washington d.c.")}
                     aliases = city_aliases.get(requested_city.casefold(), (requested_city.casefold(),))
-                    if not any(alias in row_text for alias in aliases):
+                    if not any(alias in row_text or alias in title_text for alias in aliases):
                         continue
-                if requested_country:
+                if requested_country and not requested_city:
                     country_aliases = {"usa": ("usa", "united states"), "united states": ("usa", "united states"),
                                        "uk": ("uk", "united kingdom"), "united kingdom": ("uk", "united kingdom"),
                                        "uae": ("uae", "united arab emirates"),
@@ -344,11 +421,11 @@ Use null for unknown location fields and choose target_type as individual or bus
     unique = {}
     for item in evidence:
         unique.setdefault(item["profile_url"], item)
-    return list(unique.values())[:MAX_PROFILE_EVIDENCE], intent
+    return list(unique.values())[:MAX_PROFILE_EVIDENCE], model_intent or intent
 
 
 async def discover_prospects(query: str, intent: dict, api_key: str, model: str) -> tuple[list[dict], list[str], dict | None]:
-    """Discover and consolidate profile anchors that appear on Gemini-grounded public pages."""
+    """Discover and consolidate profile anchors found on Groq browser-search pages."""
     evidence, parsed_intent = await _grounded_evidence(query, intent, api_key, model)
     if not evidence:
         return [], [], parsed_intent
