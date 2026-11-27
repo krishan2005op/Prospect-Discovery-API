@@ -1,24 +1,24 @@
 # Groq Prospect Discovery
 
-A two-module FastAPI app with a small web interface. A single Groq API key powers query interpretation and public web discovery using Groq's built-in browser search.
+I built this as a small FastAPI app with a simple web page. I use Groq for query interpretation and web search.
 
 ## Project modules
 
-1. **Query & API** — `app/main.py` validates requests, interprets audience and location, exposes the endpoint, and serves the web UI.
-2. **Web discovery** — `app/discovery.py` asks Groq browser search for multiple public source pages, fetches those pages, and extracts social profile URLs that are actual links on those pages. It associates names and locations from nearby page text, then consolidates repeated people conservatively. Founder searches exclude LinkedIn company pages. Model-invented profile links are never returned.
+1. **API and UI** — I validate search requests and serve the page from `app/main.py`.
+2. **Discovery** — In `app/discovery.py`, I search public web pages and collect profile links that appear on those pages. I skip LinkedIn company pages when I search for founders.
 
-The response schemas live in `app/schemas.py`; the simple browser UI is `app/static/index.html`.
+I keep the response schemas in `app/schemas.py` and the web page in `app/static/index.html`.
 
-## Configure and run
+## Setup
 
-The project uses one local environment file named `.env`. Put your Groq key in `GROQ_API_KEY` in that file. Keep the key private; `.env` is excluded from Git.
+I use a local `.env` file for my Groq settings:
 
 ```dotenv
 GROQ_API_KEY=your_groq_api_key
 GROQ_MODEL=openai/gpt-oss-20b
 ```
 
-Create the environment and install packages:
+I create a virtual environment and install the packages:
 
 ```powershell
 py -m venv .venv
@@ -26,27 +26,25 @@ py -m venv .venv
 pip install -r requirements.txt
 ```
 
-Run the server:
+I start the app with:
 
 ```powershell
 uvicorn app.main:app --reload --port 4000
 ```
 
-Keep that terminal open while using the app. Pressing `Ctrl+C` or closing the terminal stops Uvicorn; the browser will then show `Failed to fetch` / `ERR_CONNECTION_REFUSED` until the server is started again. Do not add a trailing `\` to the command in PowerShell.
+I open `http://localhost:4000` to use the app. I can open `http://localhost:4000/docs` for the API docs and `http://localhost:4000/health` to check the app status. I keep the server terminal open while I use the app.
 
-Open `http://localhost:4000`. Interactive API documentation is at `http://localhost:4000/docs`; health status is at `/health`.
-
-The built-in browser search tool requires a supported Groq model. This project defaults to `openai/gpt-oss-20b`; `openai/gpt-oss-120b` is another supported choice. Set `GROQ_MODEL` in `.env` if you want to change it. Groq account limits and browser-search availability apply.
+The default model is `openai/gpt-oss-20b`. I can also set `GROQ_MODEL=openai/gpt-oss-120b` in `.env`. Search availability and limits depend on my Groq account.
 
 ## API
 
-`POST /prospect-discovery`
+I send a `POST` request to `/prospect-discovery` with a query like:
 
 ```json
 {"query":"Startup founders in London UK"}
 ```
 
-The response follows this shape (the people and links below are intentionally empty; the application does not include mock prospects):
+The API returns prospect profiles found on public source pages. A response can look like this when no profiles match:
 
 ```json
 {
@@ -60,22 +58,18 @@ The response follows this shape (the people and links below are intentionally em
     "target_type": "individual"
   },
   "sources": [],
-  "warnings": ["No publicly indexed profiles matched this search. Try adding a city or narrowing the audience."]
+  "warnings": ["Search completed, but no usable public profile citations were found."]
 }
 ```
 
-## Data handling and limitations
+## Data and limits
 
-- Groq browser search is the discovery source. Search-result URLs are not returned as prospect profiles.
-- Supported profile platforms: LinkedIn, X, YouTube, Instagram, Facebook, and Threads. A result must be an actual profile link found on a page returned by browser search.
-- WhatsApp directories and platform-specific profile APIs are not implemented. Emails and phone numbers are omitted rather than inferred. This avoids fabricated or misattributed personal contact details.
-- A source page supports public indexing, not identity verification or confirmed relevance. Review results before outreach.
-- Each new search uses one Groq request for query interpretation and browser search. Repeated identical queries are cached in the running server for 15 minutes. Browser search may perform multiple search steps and is subject to model availability, account limits, billing, and quotas. Check [Groq's browser search docs](https://console.groq.com/docs/tool-use/built-in-tools/browser-search) and [rate limits](https://console.groq.com/docs/rate-limits) if the API returns HTTP 429.
-
-## Model and cost recommendation
-
-The default is `openai/gpt-oss-20b`, which Groq lists as supporting browser search. Check the [Groq models page](https://console.groq.com/docs/models) for current model support and account limits. API quotas and pricing can change.
+- I return profile links only when they are found on pages returned by web search.
+- I support LinkedIn, X, YouTube, Instagram, Facebook, and Threads.
+- I do not collect emails or phone numbers, and I do not use WhatsApp directories or platform-specific profile APIs.
+- I cannot confirm a person’s identity or relevance from a public source alone.
+- I cache successful searches in memory for 15 minutes. Search results and request limits depend on Groq. I check [Groq browser search](https://console.groq.com/docs/tool-use/built-in-tools/browser-search) and [Groq rate limits](https://console.groq.com/docs/rate-limits) when a request hits a limit.
 
 ## Security
 
-Do not commit `.env`, screenshots containing keys, or API responses that expose secrets. If a key has been shared publicly, revoke it in the provider console and create a replacement.
+I keep `.env` out of Git and do not publish API keys in screenshots or logs. If I expose a key, I revoke it and create a new one.
