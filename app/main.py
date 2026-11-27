@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import json
 import os
 import re
+import time
 from pathlib import Path
 
 import httpx
@@ -18,6 +18,8 @@ from app.schemas import DiscoveryRequest, DiscoveryResponse
 load_dotenv()
 app = FastAPI(title="Prospect Discovery", version="1.1.0", description="Public-profile discovery powered by Gemini and Google Search grounding.")
 UI = Path(__file__).parent / "static" / "index.html"
+DISCOVERY_CACHE_TTL = 15 * 60
+_discovery_cache: dict[str, tuple[float, dict]] = {}
 
 
 def _fallback_intent(query: str) -> dict:
@@ -50,25 +52,6 @@ def _fallback_intent(query: str) -> dict:
     return {"audience": audience or text, "interest": interest or audience or text,
             "location": {"city": city, "state": state, "country": country},
             "target_type": "business" if re.search(r"owner|agency|company|business", audience, re.I) else "individual"}
-
-
-async def understand_query(query: str, api_key: str, model: str) -> dict:
-    prompt = ("Parse this prospect search. Return JSON only with audience, interest, location "
-              "(city/state/country, each string or null), and target_type (individual or business). "
-              "Do not add facts not present in the query. Query: " + query)
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-    try:
-        async with httpx.AsyncClient(timeout=18) as client:
-            response = await client.post(url, headers={"x-goog-api-key": api_key}, json={
-                "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-                "generationConfig": {"temperature": 0, "responseMimeType": "application/json"},
-            })
-            response.raise_for_status()
-            parts = response.json()["candidates"][0]["content"]["parts"]
-            intent = json.loads("".join(part.get("text", "") for part in parts))
-            return intent if isinstance(intent, dict) else _fallback_intent(query)
-    except (httpx.HTTPError, KeyError, IndexError, ValueError, TypeError):
-        return _fallback_intent(query)
 
 
 def _quota_warning(response: httpx.Response) -> str:
@@ -109,12 +92,24 @@ async def prospect_discovery(body: DiscoveryRequest):
         return DiscoveryResponse(success=False, query=query, total_prospects=0, prospects=[],
             warnings=["Gemini is not configured. Add GEMINI_API_KEY to the local .env file."])
     model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite")
-    intent = await understand_query(query, api_key, model)
+    cache_key = query.casefold()
+    now = time.monotonic()
+    cached = _discovery_cache.get(cache_key)
+    if cached and now - cached[0] < DISCOVERY_CACHE_TTL:
+        return DiscoveryResponse(**cached[1])
+    intent = _fallback_intent(query)
     try:
-        prospects, sources = await discover_prospects(query, intent, api_key, model)
-        return DiscoveryResponse(success=True, query=query, total_prospects=len(prospects), prospects=prospects,
+        prospects, sources, model_intent = await discover_prospects(query, intent, api_key, model)
+        if model_intent:
+            intent = model_intent
+        result = DiscoveryResponse(success=True, query=query, total_prospects=len(prospects), prospects=prospects,
             interpreted_query=intent, sources=sources,
             warnings=[] if prospects else ["No publicly indexed profiles matched this search. Try adding a city or narrowing the audience, for example: SaaS founders in Bengaluru, India."])
+        _discovery_cache[cache_key] = (time.monotonic(), result.model_dump())
+        if len(_discovery_cache) > 128:
+            oldest = min(_discovery_cache, key=lambda key: _discovery_cache[key][0])
+            _discovery_cache.pop(oldest, None)
+        return result
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code in (401, 403):
             warning = "Gemini rejected the API key or the project lacks access to this model. Check GEMINI_API_KEY and GEMINI_MODEL."

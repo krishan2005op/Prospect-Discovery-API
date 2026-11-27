@@ -235,13 +235,14 @@ async def _read_grounded_page(client: httpx.AsyncClient, source_url: str) -> tup
         return None
 
 
-async def _grounded_evidence(query: str, intent: dict, api_key: str, model: str) -> list[dict]:
+async def _grounded_evidence(query: str, intent: dict, api_key: str, model: str) -> tuple[list[dict], dict | None]:
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-    prompt = f"""Use Google Search to find up to 5 publicly indexed social or professional profile pages for this prospect request.
+    prompt = f"""First understand the search query and then use Google Search to find up to 5 publicly indexed social or professional profile pages for it.
 Request: {query}
-Audience and location intent: {json.dumps(intent, ensure_ascii=False)}
 
-Return a short list of the people or businesses and cite the search sources. Do not invent names or URLs. Prefer pages that explicitly identify the person/business and link to their public LinkedIn, X, YouTube, Instagram, Facebook, or Threads profile. Do not include contact information. If you find no source-backed profile pages, say so."""
+Start your answer with exactly one line in this format:
+QUERY_INTENT: {{"audience":"...","interest":"...","location":{{"city":null,"state":null,"country":null}},"target_type":"individual"}}
+Use null for unknown location fields and choose target_type as individual or business. Then briefly describe the search sources you found. Do not invent names or URLs. Prefer pages that explicitly identify the person/business and link to a public LinkedIn, X, YouTube, Instagram, Facebook, or Threads profile. Do not include contact information. If no source-backed profiles are found, say so."""
     async with httpx.AsyncClient(timeout=40) as client:
         response = await client.post(url, headers={"x-goog-api-key": api_key}, json={
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
@@ -252,7 +253,17 @@ Return a short list of the people or businesses and cite the search sources. Do 
         data = response.json()
         candidates = data.get("candidates", [])
         if not candidates:
-            return []
+            return [], None
+        answer = "".join(part.get("text", "") for part in candidates[0].get("content", {}).get("parts", []))
+        intent = None
+        match = re.search(r"QUERY_INTENT:\s*(\{[^\r\n]+\})", answer, re.I)
+        if match:
+            try:
+                parsed_intent = json.loads(match.group(1))
+                if isinstance(parsed_intent, dict) and isinstance(parsed_intent.get("location"), dict):
+                    intent = parsed_intent
+            except (json.JSONDecodeError, TypeError):
+                pass
         chunks = candidates[0].get("groundingMetadata", {}).get("groundingChunks", [])
         cited_sources = []
         seen = set()
@@ -265,14 +276,15 @@ Return a short list of the people or businesses and cite the search sources. Do 
             if len(cited_sources) >= MAX_SOURCE_PAGES:
                 break
         if not cited_sources:
-            return []
+            return [], intent
 
         async with httpx.AsyncClient(timeout=12, follow_redirects=True, max_redirects=5,
                                      headers={"User-Agent": "Mozilla/5.0 (compatible; ProspectDiscovery/1.0)"}) as client:
             pages = await asyncio.gather(*(_read_grounded_page(client, source,)
                                            for source, _ in cited_sources))
         evidence: list[dict] = []
-        location_intent = intent.get("location") if isinstance(intent.get("location"), dict) else {}
+        effective_intent = parsed_intent or intent
+        location_intent = effective_intent.get("location") if isinstance(effective_intent.get("location"), dict) else {}
         requested_city = str(location_intent.get("city") or "").strip()
         requested_country = str(location_intent.get("country") or "").strip()
         for (source_url, source_title), page in zip(cited_sources, pages):
@@ -332,14 +344,14 @@ Return a short list of the people or businesses and cite the search sources. Do 
     unique = {}
     for item in evidence:
         unique.setdefault(item["profile_url"], item)
-    return list(unique.values())[:MAX_PROFILE_EVIDENCE]
+    return list(unique.values())[:MAX_PROFILE_EVIDENCE], intent
 
 
-async def discover_prospects(query: str, intent: dict, api_key: str, model: str) -> tuple[list[dict], list[str]]:
+async def discover_prospects(query: str, intent: dict, api_key: str, model: str) -> tuple[list[dict], list[str], dict | None]:
     """Discover and consolidate profile anchors that appear on Gemini-grounded public pages."""
-    evidence = await _grounded_evidence(query, intent, api_key, model)
+    evidence, parsed_intent = await _grounded_evidence(query, intent, api_key, model)
     if not evidence:
-        return [], []
+        return [], [], parsed_intent
     merged: dict[str, dict] = {}
     for source in evidence:
         name = source.get("name")
@@ -355,4 +367,4 @@ async def discover_prospects(query: str, intent: dict, api_key: str, model: str)
 
     prospects = list(merged.values())
     platforms = sorted({link["platform"] for prospect in prospects for link in prospect["social_link"]})
-    return prospects, platforms
+    return prospects, platforms, parsed_intent

@@ -71,7 +71,7 @@ The response follows this shape (the people and links below are intentionally em
 - Supported profile platforms: LinkedIn, X, YouTube, Instagram, Facebook, and Threads. A result must be an actual profile link found on a page cited by Gemini's Google Search grounding response.
 - WhatsApp directories and platform-specific profile APIs are not implemented. Emails and phone numbers are omitted rather than inferred. This avoids fabricated or misattributed personal contact details.
 - A cited URL supports public indexing, not identity verification or confirmed relevance. The location field is only included when Gemini returns it from source evidence. Review results before outreach.
-- Query understanding and grounded discovery use two Gemini calls per request. Google Search grounding may trigger multiple searches and is subject to model availability, account limits, billing, and quotas. Check [Gemini API rate limits](https://ai.google.dev/gemini-api/docs/rate-limits) if the API returns HTTP 429.
+- Each new search uses one Gemini request for both intent understanding and Google Search grounding. Repeated identical queries are cached in the running server for 15 minutes. Grounding may still trigger multiple searches and is subject to model availability, account limits, billing, and quotas. Check [Gemini API rate limits](https://ai.google.dev/gemini-api/docs/rate-limits) if the API returns HTTP 429.
 
 ## Model and cost recommendation
 
