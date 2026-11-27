@@ -61,7 +61,7 @@ The response follows this shape (the people and links below are intentionally em
     "target_type": "individual"
   },
   "sources": [],
-  "warnings": ["No supported public profiles met the evidence and citation checks."]
+  "warnings": ["No publicly indexed profiles matched this search. Try adding a city or narrowing the audience."]
 }
 ```
 

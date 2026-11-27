@@ -101,7 +101,7 @@ async def prospect_discovery(body: DiscoveryRequest):
         prospects, sources = await discover_prospects(query, intent, api_key, model)
         return DiscoveryResponse(success=True, query=query, total_prospects=len(prospects), prospects=prospects,
             interpreted_query=intent, sources=sources,
-            warnings=[] if prospects else ["No supported public profiles met the evidence and citation checks."])
+            warnings=[] if prospects else ["No publicly indexed profiles matched this search. Try adding a city or narrowing the audience, for example: SaaS founders in Bengaluru, India."])
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code in (401, 403):
             warning = "Gemini rejected the API key or the project lacks access to this model. Check GEMINI_API_KEY and GEMINI_MODEL."
