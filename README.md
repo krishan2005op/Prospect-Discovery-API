@@ -1,0 +1,80 @@
+# Gemini Prospect Discovery
+
+A two-module FastAPI app with a small web interface. A single Gemini API key powers both natural-language query understanding and public web discovery using Google Search grounding.
+
+## Project modules
+
+1. **Query & API** — `app/main.py` validates requests, understands audience and location with Gemini, exposes the endpoint, and serves the web UI.
+2. **Grounded discovery** — `app/discovery.py` asks Gemini to search public web results, then allows only supported platform profile URLs that appear in Gemini's Google Search grounding citations. Repeated display names are combined conservatively.
+
+The response schemas live in `app/schemas.py`; the simple browser UI is `app/static/index.html`.
+
+## Configure and run
+
+The project uses one local environment file named `.env`. Put your Google AI Studio key in `GEMINI_API_KEY` in that file. Keep the key private; `.env` is excluded from Git.
+
+```dotenv
+GEMINI_API_KEY=your_gemini_api_key
+GEMINI_MODEL=gemini-2.5-flash-lite
+```
+
+Create the environment and install packages:
+
+```powershell
+py -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+```
+
+Run the server:
+
+```powershell
+uvicorn app.main:app --reload --port 4000
+```
+
+Open `http://localhost:4000`. Interactive API documentation is at `http://localhost:4000/docs`; health status is at `/health`.
+
+Google Search grounding and model availability depend on the Gemini API project and its current plan/region. Use an available Gemini model that supports Search grounding by setting `GEMINI_MODEL` in `.env`.
+
+## API
+
+`POST /prospect-discovery`
+
+```json
+{"query":"Startup founders in London UK"}
+```
+
+The response follows this shape (the people and links below are intentionally empty; the application does not include mock prospects):
+
+```json
+{
+  "success": true,
+  "query": "Startup founders in London UK",
+  "total_prospects": 0,
+  "prospects": [],
+  "interpreted_query": {
+    "audience": "Startup founders",
+    "interest": "Startup",
+    "location": {"city": "London", "state": null, "country": "United Kingdom"},
+    "target_type": "individual"
+  },
+  "sources": [],
+  "warnings": ["No supported public profiles met the evidence and citation checks."]
+}
+```
+
+## Data handling and limitations
+
+- Google Search grounding is the discovery source. Google search-result URLs are not returned as prospect profiles.
+- Supported profile platforms: LinkedIn, X, YouTube, Instagram, Facebook, and Threads. Results are limited to individual or business pages that Gemini provides and whose URLs are in the response's grounding citations.
+- WhatsApp directories and platform-specific profile APIs are not implemented. Emails and phone numbers are omitted rather than inferred. This avoids fabricated or misattributed personal contact details.
+- A cited URL supports public indexing, not identity verification or confirmed relevance. The location field is only included when Gemini returns it from source evidence. Review results before outreach.
+- Query understanding and grounded discovery use separate Gemini calls. Search grounding can trigger multiple Google searches and is subject to Google's model availability, rate limits, billing, and quotas.
+
+## Model and cost recommendation
+
+The default is `gemini-2.5-flash-lite`. It successfully called Google Search grounding with the configured key during live validation. Google lists free Search-grounding quota for Gemini 2.5 Flash and Flash-Lite; quotas and model availability can change. Measure response time and relevance quality using the five required sample queries in your own API project; this project's live run records only the results shown in the conversation. See [Google's current API pricing and grounding quotas](https://ai.google.dev/gemini-api/docs/pricing).
+
+## Security
+
+Do not commit `.env`, screenshots containing keys, or API responses that expose secrets. If a key has been shared publicly, revoke it in Google AI Studio and create a replacement.

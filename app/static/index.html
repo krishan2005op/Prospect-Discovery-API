@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Prospect Discovery</title>
+  <style>
+    :root{font-family:Inter,ui-sans-serif,system-ui,Segoe UI,sans-serif;color:#17202b;background:#f5f7fa}
+    *{box-sizing:border-box}body{margin:0}.wrap{max-width:880px;margin:64px auto;padding:0 22px}
+    header{margin-bottom:28px}h1{font-size:32px;margin:0 0 8px;letter-spacing:-.6px}p{color:#687585;margin:0;line-height:1.5}
+    .panel{background:white;border:1px solid #e1e6ed;border-radius:14px;padding:22px;box-shadow:0 8px 24px #17202b0a}
+    label{display:block;font-weight:600;margin-bottom:10px}.row{display:flex;gap:10px}input{flex:1;min-width:0;border:1px solid #cbd3dc;border-radius:9px;padding:13px 14px;font:inherit}
+    button{border:0;border-radius:9px;background:#2459d3;color:white;padding:0 19px;font:600 15px/1.2 system-ui,sans-serif;cursor:pointer}button:disabled{opacity:.55;cursor:wait}
+    .hint{font-size:13px;margin-top:10px}.status{margin:20px 0 10px;color:#596777}.card{background:white;border:1px solid #e1e6ed;border-radius:12px;padding:17px;margin-top:12px}
+    .card h3{margin:0 0 5px;font-size:17px}.loc{font-size:13px}.links{display:flex;flex-wrap:wrap;gap:8px;margin-top:13px}.links a{color:#2459d3;background:#eff4ff;padding:6px 9px;border-radius:7px;text-decoration:none;font-size:13px}
+    .warning{background:#fff8e6;color:#785c13;padding:12px;border-radius:9px;margin-top:14px}.meta{font-size:13px;color:#687585;margin-top:20px}
+    @media(max-width:600px){.wrap{margin:36px auto}.row{flex-direction:column}button{padding:13px}}
+  </style>
+</head>
+<body><main class="wrap">
+  <header><h1>Prospect Discovery</h1><p>Find publicly listed people and businesses using Gemini and Google Search.</p></header>
+  <section class="panel"><form id="form"><label for="query">Who are you looking for?</label><div class="row"><input id="query" required minlength="3" maxlength="500" placeholder="e.g. Startup founders in London UK"><button id="submit">Search prospects</button></div></form><p class="hint">Only public profile links supported by Google Search citations are shown.</p></section>
+  <div id="status" class="status" aria-live="polite"></div><section id="results"></section>
+</main>
+<script>
+const form=document.querySelector('#form'),button=document.querySelector('#submit'),status=document.querySelector('#status'),results=document.querySelector('#results');
+form.addEventListener('submit',async e=>{e.preventDefault();results.replaceChildren();button.disabled=true;status.textContent='Searching public sources…';try{const response=await fetch('/prospect-discovery',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({query:document.querySelector('#query').value})});const data=await response.json();if(!response.ok)throw Error(data.detail||'Could not complete search');status.textContent=`${data.total_prospects} prospect${data.total_prospects===1?'':'s'} found`;for(const p of data.prospects){const card=document.createElement('article');card.className='card';const title=document.createElement('h3');title.textContent=p.name;card.append(title);if(p.location){const loc=document.createElement('p');loc.className='loc';loc.textContent=p.location;card.append(loc)}const links=document.createElement('div');links.className='links';for(const item of p.social_link){const a=document.createElement('a');a.href=item.link;a.textContent=item.platform;a.target='_blank';a.rel='noopener noreferrer';links.append(a)}card.append(links);results.append(card)}for(const warning of data.warnings||[]){const box=document.createElement('div');box.className='warning';box.textContent=warning;results.append(box)}if(data.interpreted_query){const info=document.createElement('p');info.className='meta';info.textContent=`Understood as: ${data.interpreted_query.audience||'prospect search'}${data.interpreted_query.location?.city?` · ${data.interpreted_query.location.city}`:''}`;results.append(info)}}catch(err){status.textContent=err.message}finally{button.disabled=false}});
+</script></body></html>
