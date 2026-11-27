@@ -32,6 +32,8 @@ Run the server:
 uvicorn app.main:app --reload --port 4000
 ```
 
+Keep that terminal open while using the app. Pressing `Ctrl+C` or closing the terminal stops Uvicorn; the browser will then show `Failed to fetch` / `ERR_CONNECTION_REFUSED` until the server is started again. Do not add a trailing `\` to the command in PowerShell.
+
 Open `http://localhost:4000`. Interactive API documentation is at `http://localhost:4000/docs`; health status is at `/health`.
 
 Google Search grounding and model availability depend on the Gemini API project and its current plan/region. Use an available Gemini model that supports Search grounding by setting `GEMINI_MODEL` in `.env`.
